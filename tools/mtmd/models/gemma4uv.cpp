@@ -16,10 +16,15 @@ ggml_cgraph * clip_graph_gemma4uv::build() {
         // inp shape: [patch_size * patch_size * c, n_patches_w, n_patches_h]
 
         inp = ggml_reshape_2d(ctx0, inp, inp->ne[0], inp->ne[1] * inp->ne[2] * inp->ne[3]);
+        // note: patch_embeddings_0 / patch_norm_1 are converted to expect ggml_im2col's
+        // native [c][kh][kw] (channel-major) ordering, so no re-packing is needed here.
         inp = build_norm(inp, model.patch_norm_1_w, model.patch_norm_1_b, NORM_TYPE_NORMAL, eps, -1);
         // inp shape: [patch_size * patch_size * c, n_patches]
 
         inp = ggml_mul_mat(ctx0, model.patch_embeddings_0, inp);
+        // 6912-wide reduction over high-contrast patches overflows F16 accumulation
+        // (GGML_CUDA_F16) -> Inf/NaN; force F32 accumulation like other clip projectors.
+        ggml_mul_mat_set_prec(inp, GGML_PREC_F32);
         inp = ggml_add(ctx0, inp, model.patch_bias);
         // inp shape: [n_embd, n_patches]
 
@@ -63,6 +68,7 @@ ggml_cgraph * clip_graph_gemma4uv::build() {
         // embedding_pre_projection_norm
         cur = ggml_rms_norm(ctx0, cur, hparams.eps);
         cur = build_mm(model.mm_input_proj_w, cur);
+        ggml_mul_mat_set_prec(cur, GGML_PREC_F32);
         cb(cur, "projected", -1);
     }
 
